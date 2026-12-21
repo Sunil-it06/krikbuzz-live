@@ -80,13 +80,15 @@ async function body(req) {
 }
 function answer(question) {
   const s = current();
-  const q = String(question).toLowerCase();
-  if (/top|highest|leading|most runs/.test(q) && /scor|batt|runs|player/.test(q)) {
+  const q = String(question).toLowerCase().trim().replace(/[?!.]+$/, '').replace(/\s+/g, ' ');
+  const scope = '(?: (?:right now|currently|in this innings|in the current innings|in this match|in the match))?';
+  const matches = pattern => new RegExp('^(?:' + pattern + ')' + scope + '$').test(q);
+  if (matches('who (?:is|was) (?:the )?(?:top|highest|leading) scor(?:er|ing batter)|who (?:has|has scored) (?:the )?most runs|(?:the )?top scorer')) {
     const top = [...s.batting].sort((a,b) => b.runs-a.runs)[0];
     return s.legal ? `${top.name} leads the innings with ${top.runs} runs from ${top.balls} balls.` : 'There is no batting data yet.';
   }
-  if (/run rate|rate per over|\brr\b/.test(q)) return s.legal ? `The current run rate is ${(s.runs*6/s.legal).toFixed(2)} runs per over.` : 'Run rate is unavailable before the first legal ball.';
-  if (/score|wicket|overs|runs|total/.test(q)) return `The score is ${s.runs}/${s.wickets} after ${Math.floor(s.legal/6)}.${s.legal%6} overs.`;
+  if (matches('(?:what is |what s |whats )?(?:the )?(?:current )?(?:run rate|rate per over|rr)')) return s.legal ? `The current run rate is ${(s.runs*6/s.legal).toFixed(2)} runs per over.` : 'Run rate is unavailable before the first legal ball.';
+  if (matches('(?:what is |what s |whats |how many )?(?:the )?(?:current )?(?:score|wickets|overs|runs|total)(?: (?:are there|have been scored|have fallen))?')) return `The score is ${s.runs}/${s.wickets} after ${Math.floor(s.legal/6)}.${s.legal%6} overs.`;
   return 'I can answer questions about the current score, wickets, overs, run rate and top scorer using the stored match data.';
 }
 async function askMatch(question) {

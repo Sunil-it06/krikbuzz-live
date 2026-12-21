@@ -35,6 +35,8 @@ test('live API, replay, fan-out, predictions and chat', async t => {
   assert.equal(db.prepare('SELECT count(*) AS n FROM predictions WHERE points IS NOT NULL').get().n, 1);
   const answer = await (await post('ask', { question: 'What is the current run rate?' })).json();
   assert.match(answer.answer, /run rate/);
+  const unsupported = await (await post('ask', { question: 'Who is the top scorer in the IPL?' })).json();
+  assert.match(unsupported.answer, /I can answer/);
   assert.equal((await post('chat', { fan: 'Test Fan', text: 'Great shot' })).status, 201);
   assert.equal((await post('chat', { fan: 'Test Fan', text: 'idiot' })).status, 422);
 });
