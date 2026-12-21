@@ -18,7 +18,7 @@ Predictions are stored with a unique key of fan, innings and over. The server ac
 
 The delivery contains a factual commentary line immediately. An optional model call runs after broadcast and selects a line from factual choices derived from that delivery. The server stores and broadcasts the revised line. A provider failure leaves the factual line in place. At innings end, the server stores three calculated highlights and may ask the model to select three from four factual candidates.
 
-Questions are limited to the current score, wickets, overs, run rate and top scorer. Answers are constructed from stored state. An optional model classifies the question, while the local parser also has to recognize it. Unsupported questions receive a scope message.
+Questions cover the current score, wickets, overs, run rate, top scorer, current batters, named batter figures, the last delivery and boundary leaders. Answers are constructed from stored state and delivery records. An optional model classifies supported paraphrases into fixed question types. Unsupported questions receive a scope message.
 
 ## Chat
 

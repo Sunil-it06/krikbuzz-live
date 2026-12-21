@@ -137,14 +137,57 @@ async function body(req) {
   for await (const chunk of req) { value += chunk; if (value.length > 10000) throw Error('Request too large'); }
   return JSON.parse(value || '{}');
 }
+function topScorer(s) {
+  const played = s.batting.filter(p => p.balls || p.runs);
+  if (!played.length) return 'There is no batting data yet.';
+  const max = Math.max(...played.map(p => p.runs));
+  const leaders = played.filter(p => p.runs === max);
+  if (leaders.length > 1) return `${leaders.map(p => p.name).join(' and ')} share the lead with ${max} runs each.`;
+  return `${leaders[0].name} leads the innings with ${max} runs from ${leaders[0].balls} balls.`;
+}
 function answer(question) {
   const s = current();
-  const q = String(question).toLowerCase().trim().replace(/[?!.]+$/, '').replace(/\s+/g, ' ');
+  const q = String(question).toLowerCase().trim().replace(/[?!.]+$/, '').replace(/\s+/g, ' ')
+    .replace(/\bwhat['’]s\b/g, 'what is').replace(/\bwho['’]s\b/g, 'who is');
   const scope = '(?: (?:right now|currently|in this innings|in the current innings|in this match|in the match))?';
   const matches = pattern => new RegExp('^(?:' + pattern + ')' + scope + '$').test(q);
+  if (matches('who (?:is batting|are batting|is at the crease|are at the crease)|(?:current )?batters|(?:current )?batsmen')) {
+    if (s.wickets >= 10 || s.legal >= 120) return 'The innings has ended.';
+    return `${s.batting[s.striker].name} and ${s.batting[s.nonStriker].name} are at the crease.`;
+  }
+  const playerQuestion = /^(?:how many runs has (.+?) (?:scored|got)|what is (.+?)(?:['’]s) (?:score|runs)|(.+?)(?:['’]s) score)(?: (?:right now|in this innings|in this match))?$/.exec(q);
+  if (playerQuestion) {
+    const name = (playerQuestion[1] || playerQuestion[2] || playerQuestion[3]).trim();
+    const matches = s.batting.filter(p => {
+      const full = p.name.toLowerCase().replace(/\./g, '');
+      const surname = full.split(' ').at(-1);
+      return name.replace(/\./g, '') === full || name === surname ||
+        (name.endsWith(' ' + surname) && name[0] === full[0]);
+    });
+    if (matches.length !== 1) return 'I could not identify that batter in the current innings.';
+    const player = matches[0];
+    return `${player.name} has ${player.runs} runs from ${player.balls} balls in this innings.`;
+  }
+  const boundaryQuestion = /^who (?:has |has hit |hit )?(?:the )?most (sixes|fours|boundaries)(?: (?:in this innings|in this match|right now))?$/.exec(q);
+  if (boundaryQuestion) {
+    const target = boundaryQuestion[1];
+    const rows = db.prepare(`
+      SELECT json_extract(data, '$.batter') AS batter, COUNT(*) AS count
+      FROM balls WHERE json_extract(data, '$.innings') = ?
+        AND json_extract(data, '$.wide') = 0
+        AND json_extract(data, '$.runs') IN (${target === 'sixes' ? '6' : target === 'fours' ? '4' : '4,6'})
+      GROUP BY batter ORDER BY count DESC, batter
+    `).all(s.innings);
+    if (!rows.length) return `No ${target} have been recorded in this innings.`;
+    const leaders = rows.filter(r => r.count === rows[0].count).map(r => r.batter).join(' and ');
+    return `${leaders} ${rows.filter(r => r.count === rows[0].count).length > 1 ? 'lead' : 'leads'} with ${rows[0].count} ${target} in this innings.`;
+  }
+  if (matches('what (?:was|happened on) (?:the )?last ball|last ball')) {
+    const row = db.prepare('SELECT data FROM balls ORDER BY seq DESC LIMIT 1').get();
+    return row ? JSON.parse(row.data).commentary : 'No deliveries have been recorded yet.';
+  }
   if (matches('who (?:is|was) (?:the )?(?:top|highest|leading) scor(?:er|ing batter)|who (?:has|has scored) (?:the )?most runs|(?:the )?top scorer')) {
-    const top = [...s.batting].sort((a,b) => b.runs-a.runs)[0];
-    return s.legal ? `${top.name} leads the innings with ${top.runs} runs from ${top.balls} balls.` : 'There is no batting data yet.';
+    return topScorer(s);
   }
   if (matches('(?:what is |what s |whats )?(?:the )?(?:current )?(?:run rate|rate per over|rr)')) return s.legal ? `The current run rate is ${(s.runs*6/s.legal).toFixed(2)} runs per over.` : 'Run rate is unavailable before the first legal ball.';
   if (matches('(?:what is |what s |whats |how many )?(?:the )?(?:current )?(?:score|wicket|wickets|overs|runs|total)(?: (?:are there|have been scored|have fallen))?')) return `The score is ${s.runs}/${s.wickets} after ${Math.floor(s.legal/6)}.${s.legal%6} overs.`;
@@ -153,22 +196,37 @@ function answer(question) {
 async function askMatch(question) {
   // The model selects a supported statistic. The scorecard supplies every number.
   const fallback = answer(question);
+  // These answers already use exact stored player and delivery figures.
+  if (/at the crease\.|in this innings\.|could not identify that batter|have been recorded in this innings/.test(fallback)) return fallback;
   if (!process.env.LLM_URL || !process.env.LLM_KEY || !process.env.LLM_MODEL) return fallback;
   const intent = await model([
-    { role: 'system', content: 'Classify a question about the current simulated innings. Reply with exactly one label: TOP for leading batter, RATE for current run rate, SCORE for current team score, wickets or overs, or UNSUPPORTED for anything else including other matches, history and predictions.' },
+    { role: 'system', content: 'Classify a question about the current simulated innings. Reply with one label only: TOP for leading batter, RATE for current run rate, SCORE for current team score, wickets or overs, BATTING for current batters, LAST for the last delivery, FOURS for most fours, SIXES for most sixes, BOUNDARIES for most boundaries, or UNSUPPORTED for anything else including other matches, history and predictions.' },
     { role: 'user', content: String(question).slice(0,300) }
   ]).catch(() => null);
   if (intent === 'UNSUPPORTED') return 'I can answer questions about the current score, wickets, overs, run rate and top scorer using the stored match data.';
+  const canonical = {
+    TOP: 'Who is the top scorer?', RATE: 'What is the current run rate?',
+    SCORE: 'What is the score?', BATTING: 'Who is batting?', LAST: 'What happened on the last ball?',
+    FOURS: 'Who has hit the most fours?', SIXES: 'Who has hit the most sixes?',
+    BOUNDARIES: 'Who has hit the most boundaries?'
+  };
+  if (!Object.hasOwn(canonical, intent)) return fallback;
+  if (fallback.startsWith('I can answer')) {
+    const q = String(question).toLowerCase();
+    const terms = { TOP: /top|highest|leading|most runs/, RATE: /run rate|rate per over|\brr\b/,
+      SCORE: /score|wickets?|overs?|runs|total/, BATTING: /batting|crease|batters|batsmen/,
+      LAST: /last (?:ball|delivery)/, FOURS: /most fours/, SIXES: /most sixes/, BOUNDARIES: /most boundaries/ };
+    if (/\b(?:last (?!ball|delivery)|previous|career|history|tomorrow|will|predict|ipl|world cup)\b|\d/.test(q) || !terms[intent].test(q)) return fallback;
+    return answer(canonical[intent]);
+  }
   if (!['TOP','RATE','SCORE'].includes(intent)) return fallback;
-  // Require the local parser to recognize the scope before returning a statistic.
-  if (fallback.startsWith('I can answer')) return fallback;
   const expected = /leads the innings|no batting data/.test(fallback) ? 'TOP'
+    : /share the lead/.test(fallback) ? 'TOP'
     : /run rate|Run rate/.test(fallback) ? 'RATE' : 'SCORE';
   if (intent !== expected) return fallback;
   const s = current();
   if (intent === 'TOP') {
-    const top = [...s.batting].sort((a,b) => b.runs-a.runs)[0];
-    return s.legal ? `${top.name} leads the innings with ${top.runs} runs from ${top.balls} balls.` : 'There is no batting data yet.';
+    return topScorer(s);
   }
   if (intent === 'RATE') return s.legal ? `The current run rate is ${(s.runs*6/s.legal).toFixed(2)} runs per over.` : 'Run rate is unavailable before the first legal ball.';
   return `The score is ${s.runs}/${s.wickets} after ${Math.floor(s.legal/6)}.${s.legal%6} overs.`;

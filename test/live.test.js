@@ -37,6 +37,12 @@ test('live API, replay, fan-out, predictions and chat', async t => {
   assert.match(answer.answer, /run rate/);
   const wicket = await (await post('ask', { question: 'wicket' })).json();
   assert.match(wicket.answer, /The score is/);
+  const batting = await (await post('ask', { question: 'Who is batting?' })).json();
+  assert.match(batting.answer, /at the crease/);
+  const player = await (await post('ask', { question: 'How many runs has V. Kohli scored?' })).json();
+  assert.match(player.answer, /V\. Kohli has \d+ runs from \d+ balls/);
+  const sixes = await (await post('ask', { question: 'Who has hit the most sixes?' })).json();
+  assert.match(sixes.answer, /lead|No sixes/);
   const unsupported = await (await post('ask', { question: 'Who is the top scorer in the IPL?' })).json();
   assert.match(unsupported.answer, /I can answer/);
   assert.equal((await post('chat', { fan: 'Test Fan', text: 'Great shot' })).status, 201);

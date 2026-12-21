@@ -32,6 +32,8 @@ Set these environment variables to use an OpenAI-compatible chat completion endp
 
 The model selects a factual commentary line from delivery-specific choices, classifies supported questions, moderates chat and selects three innings highlights. The scorecard supplies all numerical answers. Without a provider, the app uses deterministic commentary, a local question parser, a small word filter and calculated highlights. Model commentary never delays a ball broadcast.
 
+Ask the match supports the score, wickets, overs, run rate, top scorer, current batters, a named batter's runs and balls, the last delivery, and leaders for fours, sixes or boundaries. Unsupported questions receive a scope message.
+
 ## Two-instance demo
 
 With Docker Compose available, run

@@ -42,6 +42,8 @@ test('model adapter handles commentary, questions, moderation and highlights', a
   await waitFor(() => selectedCommentary && JSON.parse(db.prepare('SELECT data FROM balls WHERE seq=1').get().data).commentary === selectedCommentary);
   const answer = await (await post('ask', { question: 'Who is the top scorer?' })).json();
   assert.ok(typeof answer.answer === 'string');
+  const paraphrase = await (await post('ask', { question: 'Which batter has the most runs so far?' })).json();
+  assert.match(paraphrase.answer, /leads the innings|share the lead|no batting data/);
   assert.equal((await post('chat', { fan: 'Test', text: 'blocked test' })).status, 422);
   assert.equal((await post('chat', { fan: 'Test', text: 'Nice shot' })).status, 201);
   const state = { ...current(), legal: 119, wickets: 0 };
