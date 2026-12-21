@@ -1,0 +1,40 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+process.env.DB_PATH = ':memory:';
+const { server, db, advance, current } = require('../server');
+
+test('live API, replay, fan-out, predictions and chat', async t => {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const post = (route, data) => fetch(base + '/api/matches/demo/' + route, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+  });
+  t.after(() => { server.close(); db.close(); });
+  assert.deepEqual(await (await fetch(base + '/api/health')).json(), { status: 'ok' });
+  const prediction = { fan: 'Test Fan', innings: 1, over: 0, bucket: '0-5' };
+  assert.equal((await post('predictions', prediction)).status, 201);
+  assert.equal((await post('predictions', prediction)).status, 409);
+  advance();
+  assert.equal((await post('predictions', { ...prediction, fan: 'Late' })).status, 409);
+  const clients = Array.from({ length: 50 }, () => new WebSocket(base.replace('http','ws') + '/ws?matchId=demo&since=1'));
+  await Promise.all(clients.map(ws => new Promise((resolve,reject) => { ws.onopen = resolve; ws.onerror = reject; })));
+  const received = clients.map(ws => new Promise(resolve => { ws.onmessage = e => resolve(JSON.parse(e.data)); }));
+  const start = Date.now();
+  advance();
+  const balls = await Promise.all(received);
+  assert.ok(Date.now() - start < 1000);
+  assert.ok(balls.every(b => b.type === 'ball' && b.seq === 2));
+  clients.forEach(ws => ws.close());
+  const replay = new WebSocket(base.replace('http','ws') + '/ws?matchId=demo&since=0');
+  const seqs = await new Promise(resolve => {
+    const list = [];
+    replay.onmessage = e => { list.push(JSON.parse(e.data).seq); if (list.length === 2) { replay.close(); resolve(list); } };
+  });
+  assert.deepEqual(seqs, [1,2]);
+  while (current().legal < 6) advance();
+  assert.equal(db.prepare('SELECT count(*) AS n FROM predictions WHERE points IS NOT NULL').get().n, 1);
+  const answer = await (await post('ask', { question: 'What is the current run rate?' })).json();
+  assert.match(answer.answer, /run rate/);
+  assert.equal((await post('chat', { fan: 'Test Fan', text: 'Great shot' })).status, 201);
+  assert.equal((await post('chat', { fan: 'Test Fan', text: 'idiot' })).status, 422);
+});

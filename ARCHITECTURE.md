@@ -1,0 +1,33 @@
+# Architecture
+
+## Delivery flow
+
+The simulator runs every 2.5 seconds in the Node process. It calculates a delivery from the previous innings state and writes the delivery, updated state and any completed-over prediction scores in one SQLite transaction. After commit, it broadcasts the delivery to all connected match clients. Sequence numbers come from SQLite's increasing integer key.
+
+## Reconnection
+
+The browser retains the highest sequence it has processed. It connects with that value in the `since` parameter. The server reads subsequent deliveries in ascending order and writes them to the socket before adding it to the live subscriber set. Both operations run in the same event-loop turn, so a new delivery cannot be inserted between replay and subscription. The browser ignores sequence numbers it has already processed.
+
+## Score and predictions
+
+Wides add an extra without advancing the legal-ball count. The simulator stores batting figures and a score snapshot with every delivery. The over index is derived from legal balls. A separate started flag handles a wide as the first delivery of an over.
+
+Predictions are stored with a unique key of fan, innings and over. The server accepts the next available over before it starts. At the sixth legal ball, it scores that over's predictions and updates the leaderboard. Browser-local fan names are provisional and do not provide account identity.
+
+## Commentary and questions
+
+The delivery contains a factual commentary line immediately. An optional model call runs after broadcast and may select a phrase from choices derived from that delivery. The server stores and broadcasts the revised line. A provider failure leaves the factual line in place.
+
+Questions are limited to the current score, wickets, overs, run rate and top scorer. Answers are constructed from stored state. An optional model classifies the question, while the local parser also has to recognize it. Unsupported questions receive a scope message.
+
+## Chat
+
+Chat is stored in SQLite and broadcast over the same connection. The process tracks a five-message, ten-second window per browser-local fan name. A configured model can classify abusive messages. A basic word filter also operates without a model.
+
+## At 100,000 fans
+
+One process would first face socket write pressure and memory use from slow clients. Replays and the synchronous SQLite writer would also become bottlenecks. A multi-instance deployment would need a shared durable event log and database, a broker for cross-instance fan-out, bounded per-client queues and reconnect capacity planning. This demo does not implement that distributed design.
+
+## Boundaries
+
+The current app uses one process and one local SQLite file. There is no account or role implementation, no cross-instance pub/sub and no public deployment. The 50-client test measures local delivery latency and does not establish production capacity.

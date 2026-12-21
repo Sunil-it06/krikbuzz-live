@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101821">
+  <title>Krikbuzz Live | Match centre</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brandmark" aria-hidden="true">K</span><span>Krikbuzz <b>Live</b></span></div>
+    <span class="header-label">MATCH CENTRE</span>
+    <span id="connection" class="connection" role="status">Connecting</span>
+  </header>
+  <main>
+    <div class="eyebrow"><span class="line"></span> LIVE MATCH CENTRE</div>
+    <section class="hero" aria-labelledby="match-title">
+      <div class="hero-top"><span class="live-pill"><i></i> LIVE</span><span>MEN’S T20 · DEMO</span></div>
+      <h1 id="match-title">India vs New Zealand</h1>
+      <p class="venue">Wankhede Stadium, Mumbai</p>
+      <div class="score-area">
+        <div><div class="small-label">INDIA · INNINGS <span id="innings">1</span></div><div class="score" id="score">—</div></div>
+        <div class="score-detail"><span id="overs">— overs</span><span id="rate">RR —</span></div>
+      </div>
+      <div class="progress"><div id="progress-fill"></div></div>
+      <div class="hero-bottom"><span>IND batting</span><span id="remaining">20 overs</span></div>
+    </section>
+    <div class="layout">
+      <div class="primary">
+        <section class="panel" aria-labelledby="feed-title">
+          <div class="section-head"><div><div class="small-label">MATCH TIMELINE</div><h2 id="feed-title">Ball by ball</h2></div><span class="pulse-dot"></span></div>
+          <div id="feed" class="feed"><p class="muted">Loading deliveries…</p></div>
+        </section>
+        <section class="panel" aria-labelledby="batting-title">
+          <div class="small-label">CURRENT INNINGS</div><h2 id="batting-title">Batting scorecard</h2>
+          <div class="table-wrap"><table><thead><tr><th>Batter</th><th>R</th><th>B</th><th>SR</th></tr></thead><tbody id="batting"></tbody></table></div>
+        </section>
+      </div>
+      <aside>
+        <section class="panel predict" aria-labelledby="predict-title">
+          <div class="small-label">FAN GAME</div><h2 id="predict-title">Predict the over</h2>
+          <p class="muted" id="prediction-window">Loading prediction window…</p>
+          <div class="choices" id="choices">
+            <button data-bucket="0-5">0–5</button><button data-bucket="6-10">6–10</button><button data-bucket="11+">11+</button>
+          </div>
+          <p id="prediction-status" class="status" role="status"></p>
+        </section>
+        <section class="panel" aria-labelledby="leader-title">
+          <div class="small-label">FAN GAME</div><h2 id="leader-title">Leaderboard</h2>
+          <div id="leaderboard" class="muted">No scored predictions yet.</div>
+        </section>
+        <section class="panel" aria-labelledby="ask-title">
+          <div class="small-label">MATCH ASSISTANT</div><h2 id="ask-title">Ask the match</h2>
+          <form id="ask-form"><label for="question">Your question</label><div class="input-row"><input id="question" required maxlength="300" placeholder="Who is the top scorer?"><button>Ask</button></div></form>
+          <p id="answer" class="answer" role="status"></p>
+        </section>
+        <section class="panel" aria-labelledby="chat-title">
+          <div class="small-label">COMMUNITY</div><h2 id="chat-title">Fan chat</h2>
+          <div id="messages" class="messages"><p class="muted">Start the conversation.</p></div>
+          <form id="chat-form"><label for="message">Message</label><div class="input-row"><input id="message" required maxlength="300" placeholder="Share your thoughts"><button>Send</button></div></form>
+          <p id="chat-status" class="status" role="status"></p>
+        </section>
+      </aside>
+    </div>
+    <footer>Krikbuzz Live · Simulated match centre</footer>
+  </main>
+  <script src="/app.js" defer></script>
+</body>
+</html>
