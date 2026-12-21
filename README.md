@@ -30,7 +30,19 @@ Set these environment variables to use an OpenAI-compatible chat completion endp
 - `LLM_KEY` is the provider API key.
 - `LLM_MODEL` is the provider model name.
 
-The model selects a commentary phrase from delivery-specific choices, classifies supported questions and moderates chat. The scorecard supplies all numerical answers. Without a provider, the app uses deterministic commentary, a local question parser and a small word filter. Model commentary never delays a ball broadcast.
+The model selects a factual commentary line from delivery-specific choices, classifies supported questions, moderates chat and selects three innings highlights. The scorecard supplies all numerical answers. Without a provider, the app uses deterministic commentary, a local question parser, a small word filter and calculated highlights. Model commentary never delays a ball broadcast.
+
+## Two-instance demo
+
+With Docker Compose available, run
+
+```sh
+docker compose up --build
+```
+
+Open http://localhost:3000 and http://localhost:3001. Both instances share a SQLite volume and exchange events through Redis. Only the first instance runs the simulator. This layout is intended for two containers on the same host. To run without containers, set `REDIS_URL` to the local Redis service and set `SIMULATOR=0` on the second process. Both processes need the same `DB_PATH`.
+
+The Redis protocol integration is tested with a local test server. A real Redis/Compose run requires a working Docker engine or Redis installation.
 
 ## Deployment
 
@@ -51,9 +63,10 @@ The service worker caches the app shell and the browser stores the latest scorec
 | GET | `/api/matches/demo/leaderboard` | Scored predictions by fan |
 | GET / POST | `/api/matches/demo/chat` | Read chat or submit `{fan, text}` |
 | POST | `/api/matches/demo/ask` | Ask `{question}` |
+| GET | `/api/matches/demo/summary` | Latest completed innings and three highlights |
 
 Over indices are zero-based. Buckets are `0-5`, `6-10` and `11+`. A correct bucket earns 10 points, an adjacent bucket earns 3 and the remaining bucket earns 0.
 
 ## Current limits
 
-This is a single-process demo. Fans use browser-local names, which do not establish authenticated identity. Account signup, login, server-enforced roles and the admin simulate contract are unfinished. The simulator runs automatically. The app has not been deployed to a public host. Model-backed features require provider credentials.
+Fans use browser-local names, which do not establish authenticated identity. Account signup, login, server-enforced roles and the admin simulate contract are unfinished. The simulator runs automatically. The app has not been deployed to a public host. Model-backed features require provider credentials. The two-instance setup shares a local disk and does not support separate hosts.

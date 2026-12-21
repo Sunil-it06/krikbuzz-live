@@ -1,9 +1,11 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { initialState, deliver, bucket } = require('./cricket');
+const { inningsHighlights } = require('./summaries');
+const { createBus } = require('./redis-bus');
 
 fs.mkdirSync(path.join(__dirname, 'data'), { recursive: true });
 const db = new DatabaseSync(process.env.DB_PATH || path.join(__dirname, 'data', 'live.sqlite'));
@@ -13,9 +15,12 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS balls (seq INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS predictions (fan TEXT, innings INTEGER, over_no INTEGER, bucket TEXT, points INTEGER, PRIMARY KEY(fan, innings, over_no));
   CREATE TABLE IF NOT EXISTS chat (id INTEGER PRIMARY KEY AUTOINCREMENT, fan TEXT, text TEXT, created TEXT);
+  CREATE TABLE IF NOT EXISTS summaries (innings INTEGER PRIMARY KEY, highlights TEXT NOT NULL);
 `);
 db.prepare('INSERT OR IGNORE INTO state VALUES (1, ?)').run(JSON.stringify(initialState()));
-const clients = new Set();
+const clients = new Map();
+const instance = randomUUID();
+let bus;
 function frame(value, opcode = 1) {
   const body = Buffer.from(JSON.stringify(value));
   const header = Buffer.alloc(body.length < 126 ? 2 : body.length < 65536 ? 4 : 10);
@@ -26,7 +31,34 @@ function frame(value, opcode = 1) {
   return Buffer.concat([header, body]);
 }
 function send(socket, value) { if (!socket.destroyed) socket.write(frame(value)); }
-function broadcast(value) { for (const socket of clients) send(socket, value); }
+function sendBall(socket, ball) {
+  if (ball.seq <= clients.get(socket)) return;
+  send(socket, ball);
+  if (clients.has(socket)) clients.set(socket, ball.seq);
+}
+function localBroadcast(value) {
+  for (const socket of clients.keys()) {
+    if (value.type === 'ball') {
+      const last = clients.get(socket);
+      if (value.seq > last + 1) {
+        for (const ball of ballsSince(last)) if (ball.seq <= value.seq) sendBall(socket, ball);
+      } else sendBall(socket, value);
+    }
+    else send(socket, value);
+  }
+}
+function broadcast(value) {
+  localBroadcast(value);
+  bus?.publish({ instance, value });
+}
+if (process.env.REDIS_URL) {
+  bus = createBus(process.env.REDIS_URL, event => {
+    if (event.instance !== instance) localBroadcast(event.value);
+  }, () => {
+    // Recover deliveries persisted while the subscription was disconnected.
+    for (const [socket, seq] of clients) for (const ball of ballsSince(seq)) sendBall(socket, ball);
+  });
+}
 function ballsSince(seq) {
   return db.prepare('SELECT seq, data FROM balls WHERE seq > ? ORDER BY seq').all(seq).map(r => ({ ...JSON.parse(r.data), type: 'ball', seq: r.seq }));
 }
@@ -34,7 +66,7 @@ function current() { return JSON.parse(db.prepare('SELECT value FROM state WHERE
 function advance() {
   const { state, ball } = deliver(current());
   db.exec('BEGIN IMMEDIATE');
-  let seq;
+  let seq, highlights;
   try {
     seq = Number(db.prepare('INSERT INTO balls(data) VALUES (?)').run(JSON.stringify(ball)).lastInsertRowid);
     db.prepare('UPDATE state SET value=? WHERE id=1').run(JSON.stringify(state));
@@ -45,10 +77,31 @@ function advance() {
       const update = db.prepare('UPDATE predictions SET points=? WHERE fan=? AND innings=? AND over_no=?');
       for (const row of rows) update.run(row.bucket === actual ? 10 : Math.abs(rank.indexOf(row.bucket) - rank.indexOf(actual)) === 1 ? 3 : 0, row.fan, ball.innings, ball.over);
     }
+    if (ball.inningsEnd) {
+      highlights = inningsHighlights(db, ball).slice(0, 3);
+      db.prepare('INSERT OR REPLACE INTO summaries VALUES (?, ?)').run(ball.innings, JSON.stringify(highlights));
+    }
     db.exec('COMMIT');
   } catch (error) { db.exec('ROLLBACK'); throw error; }
   broadcast({ ...ball, type: 'ball', seq });
+  if (highlights) {
+    broadcast({ type: 'summary', innings: ball.innings, highlights });
+    enrichSummary(ball).catch(() => {});
+  }
   enrichCommentary(seq, ball).catch(() => {});
+}
+async function enrichSummary(ball) {
+  const options = inningsHighlights(db, ball);
+  const selection = await model([
+    { role: 'system', content: 'Select the three most interesting innings highlights. Reply with a JSON array of three distinct zero-based indices from the provided list. No other text.' },
+    { role: 'user', content: JSON.stringify(options) }
+  ]);
+  let indices;
+  try { indices = JSON.parse(selection); } catch { return; }
+  if (!Array.isArray(indices) || indices.length !== 3 || new Set(indices).size !== 3 || !indices.every(i => Number.isInteger(i) && i >= 0 && i < options.length)) return;
+  const highlights = indices.map(i => options[i]);
+  db.prepare('UPDATE summaries SET highlights=? WHERE innings=?').run(JSON.stringify(highlights), ball.innings);
+  broadcast({ type: 'summary', innings: ball.innings, highlights });
 }
 // Optional OpenAI-compatible provider. Only delivery facts are sent.
 async function model(messages) {
@@ -62,13 +115,19 @@ async function model(messages) {
   return (await response.json()).choices?.[0]?.message?.content?.trim() || null;
 }
 async function enrichCommentary(seq, ball) {
-  const phrases = ball.wicket ? ['Big moment'] : ball.wide ? ['Extra run'] : ball.runs >= 4 ? ['Clean strike', 'Well played'] : ball.runs === 0 ? ['Tight bowling'] : ['Well played'];
+  const lines = ball.wicket
+    ? [ball.commentary, `${ball.bowler} removes ${ball.batter}.`]
+    : ball.wide
+      ? [ball.commentary, `Wide from ${ball.bowler}; one extra.`]
+      : ball.runs === 0
+        ? [ball.commentary, `${ball.batter} cannot score off ${ball.bowler}.`]
+        : [ball.commentary, `${ball.batter} takes ${ball.runs} run${ball.runs === 1 ? '' : 's'} off ${ball.bowler}.`];
   const choice = await model([
-    { role: 'system', content: 'Choose one phrase for this delivery from: ' + phrases.join(', ') + '. Reply with the phrase only.' },
-    { role: 'user', content: JSON.stringify({ runs: ball.runs, wicket: ball.wicket, wide: ball.wide }) }
+    { role: 'system', content: 'Choose the best factual one-line cricket commentary from the provided candidates. Reply with its zero-based index only.' },
+    { role: 'user', content: JSON.stringify({ delivery: { runs: ball.runs, wicket: ball.wicket, wide: ball.wide, batter: ball.batter, bowler: ball.bowler }, candidates: lines }) }
   ]);
-  if (!phrases.includes(choice)) return;
-  const commentary = choice + ' — ' + ball.commentary;
+  if (!['0', '1'].includes(choice)) return;
+  const commentary = lines[Number(choice)];
   db.prepare('UPDATE balls SET data=json_set(data, \'$.commentary\', ?) WHERE seq=?').run(commentary, seq);
   broadcast({ type: 'commentary', seq, commentary });
 }
@@ -88,21 +147,31 @@ function answer(question) {
     return s.legal ? `${top.name} leads the innings with ${top.runs} runs from ${top.balls} balls.` : 'There is no batting data yet.';
   }
   if (matches('(?:what is |what s |whats )?(?:the )?(?:current )?(?:run rate|rate per over|rr)')) return s.legal ? `The current run rate is ${(s.runs*6/s.legal).toFixed(2)} runs per over.` : 'Run rate is unavailable before the first legal ball.';
-  if (matches('(?:what is |what s |whats |how many )?(?:the )?(?:current )?(?:score|wickets|overs|runs|total)(?: (?:are there|have been scored|have fallen))?')) return `The score is ${s.runs}/${s.wickets} after ${Math.floor(s.legal/6)}.${s.legal%6} overs.`;
+  if (matches('(?:what is |what s |whats |how many )?(?:the )?(?:current )?(?:score|wicket|wickets|overs|runs|total)(?: (?:are there|have been scored|have fallen))?')) return `The score is ${s.runs}/${s.wickets} after ${Math.floor(s.legal/6)}.${s.legal%6} overs.`;
   return 'I can answer questions about the current score, wickets, overs, run rate and top scorer using the stored match data.';
 }
 async function askMatch(question) {
-  // The model may classify a supported question. All numbers come from the scorecard.
+  // The model selects a supported statistic. The scorecard supplies every number.
   const fallback = answer(question);
   if (!process.env.LLM_URL || !process.env.LLM_KEY || !process.env.LLM_MODEL) return fallback;
   const intent = await model([
-    { role: 'system', content: 'Classify the question as TOP, RATE, SCORE or UNSUPPORTED. TOP means current top scorer. RATE means current run rate. SCORE means current team score, wickets or overs. Reply with one label only.' },
+    { role: 'system', content: 'Classify a question about the current simulated innings. Reply with exactly one label: TOP for leading batter, RATE for current run rate, SCORE for current team score, wickets or overs, or UNSUPPORTED for anything else including other matches, history and predictions.' },
     { role: 'user', content: String(question).slice(0,300) }
   ]).catch(() => null);
   if (intent === 'UNSUPPORTED') return 'I can answer questions about the current score, wickets, overs, run rate and top scorer using the stored match data.';
-  // Require the local parser to recognize the question too.
   if (!['TOP','RATE','SCORE'].includes(intent)) return fallback;
-  return fallback;
+  // Require the local parser to recognize the scope before returning a statistic.
+  if (fallback.startsWith('I can answer')) return fallback;
+  const expected = /leads the innings|no batting data/.test(fallback) ? 'TOP'
+    : /run rate|Run rate/.test(fallback) ? 'RATE' : 'SCORE';
+  if (intent !== expected) return fallback;
+  const s = current();
+  if (intent === 'TOP') {
+    const top = [...s.batting].sort((a,b) => b.runs-a.runs)[0];
+    return s.legal ? `${top.name} leads the innings with ${top.runs} runs from ${top.balls} balls.` : 'There is no batting data yet.';
+  }
+  if (intent === 'RATE') return s.legal ? `The current run rate is ${(s.runs*6/s.legal).toFixed(2)} runs per over.` : 'Run rate is unavailable before the first legal ball.';
+  return `The score is ${s.runs}/${s.wickets} after ${Math.floor(s.legal/6)}.${s.legal%6} overs.`;
 }
 const chatTimes = new Map();
 const server = http.createServer(async (req, res) => {
@@ -115,10 +184,14 @@ const server = http.createServer(async (req, res) => {
       const recent = db.prepare('SELECT seq, data FROM balls ORDER BY seq DESC LIMIT 80').all().reverse().map(r => ({ ...JSON.parse(r.data), type: 'ball', seq: r.seq }));
       return json(res, 200, { id: 'demo', state: current(), balls: recent });
     }
-    const match = p.match(/^\/api\/matches\/([^/]+)\/(balls|predictions|leaderboard|chat|ask|simulate)$/);
+    const match = p.match(/^\/api\/matches\/([^/]+)\/(balls|predictions|leaderboard|chat|ask|simulate|summary)$/);
     if (match) {
       if (match[1] !== 'demo') return json(res, 404, { error: 'Match not found' });
       const action = match[2];
+      if (req.method === 'GET' && action === 'summary') {
+        const row = db.prepare('SELECT * FROM summaries ORDER BY innings DESC LIMIT 1').get();
+        return json(res, 200, { summary: row ? { innings: row.innings, highlights: JSON.parse(row.highlights) } : null });
+      }
       if (req.method === 'GET' && action === 'balls') return json(res, 200, { balls: ballsSince(Math.max(0, Number(url.searchParams.get('since')) || 0)) });
       if (req.method === 'GET' && action === 'leaderboard') return json(res, 200, { leaderboard: db.prepare('SELECT fan, SUM(points) AS points FROM predictions WHERE points IS NOT NULL GROUP BY fan ORDER BY points DESC, fan LIMIT 20').all() });
       if (req.method === 'GET' && action === 'chat') return json(res, 200, { messages: db.prepare('SELECT * FROM chat ORDER BY id DESC LIMIT 50').all().reverse() });
@@ -127,7 +200,7 @@ const server = http.createServer(async (req, res) => {
         const b = await body(req), s = current();
         if (!b.fan || !Number.isInteger(b.innings) || !Number.isInteger(b.over) || !['0-5','6-10','11+'].includes(b.bucket)) return json(res, 400, { error: 'Invalid prediction' });
         const next = Math.floor(s.legal / 6) + (s.overStarted ? 1 : 0);
-        if (b.innings !== s.innings || b.over !== next || next >= 20) return json(res, 409, { error: 'Prediction window closed' });
+        if (b.innings !== s.innings || b.over !== next || next >= 20 || s.wickets >= 10) return json(res, 409, { error: 'Prediction window closed' });
         try { db.prepare('INSERT INTO predictions VALUES (?, ?, ?, ?, NULL)').run(String(b.fan).slice(0,60), b.innings, b.over, b.bucket); }
         catch { return json(res, 409, { error: 'Already predicted' }); }
         return json(res, 201, { ok: true });
@@ -163,17 +236,18 @@ server.on('upgrade', (req, socket) => {
   const accept = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
   // Replay and subscription share one event-loop turn so no ball can interleave.
-  for (const ball of ballsSince(Math.max(0, Number(url.searchParams.get('since')) || 0))) send(socket, ball);
-  clients.add(socket);
+  const since = Math.max(0, Number(url.searchParams.get('since')) || 0);
+  clients.set(socket, since);
+  for (const ball of ballsSince(since)) sendBall(socket, ball);
   socket.on('data', data => { if ((data[0] & 15) === 8) socket.end(Buffer.from([0x88, 0])); });
   socket.on('close', () => clients.delete(socket));
   socket.on('error', () => clients.delete(socket));
 });
-if (require.main === module) {
+if (require.main === module && process.env.SIMULATOR !== '0') {
   if (!db.prepare('SELECT seq FROM balls LIMIT 1').get()) {
     for (let i = 0; i < 24; i++) advance();
   }
   setInterval(() => { try { advance(); } catch (error) { console.error(error.message); } }, 2500);
-  server.listen(process.env.PORT || 3000, '0.0.0.0', () => console.log('Krikbuzz Live listening on ' + (process.env.PORT || 3000)));
 }
+if (require.main === module) server.listen(process.env.PORT || 3000, '0.0.0.0', () => console.log('Krikbuzz Live listening on ' + (process.env.PORT || 3000)));
 module.exports = { server, db, advance, ballsSince, current, answer };

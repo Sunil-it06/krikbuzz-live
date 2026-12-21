@@ -27,10 +27,11 @@ function deliver(previous, random = Math.random) {
     if (s.legal % 6 === 0) [s.striker, s.nonStriker] = [s.nonStriker, s.striker];
   }
   const completed = s.legal % 6 === 0 && !wide;
-  const overTotal = completed ? s.overRuns : null;
-  if (completed) { s.overRuns = 0; s.overStarted = false; }
+  const inningsEnd = s.legal >= 120 || s.wickets >= 10;
+  const overTotal = completed || inningsEnd ? s.overRuns : null;
+  if (completed || inningsEnd) { s.overRuns = 0; s.overStarted = false; }
   const commentary = wide ? `${bowler} strays wide for an extra.` : wicket ? `Wicket! ${batter} departs.` : runs === 4 ? `Four! ${batter} finds the boundary.` : runs === 6 ? `Six! ${batter} clears the rope.` : runs === 0 ? `Dot ball from ${bowler}.` : `${batter} takes ${runs} run${runs === 1 ? '' : 's'}.`;
-  const ball = { innings: s.innings, over, ball: wide ? s.legal % 6 + 1 : (s.legal - 1) % 6 + 1, runs, wide, wicket, batter, bowler, commentary, overTotal, score: { runs: s.runs, wickets: s.wickets, legal: s.legal, overs: `${Math.floor(s.legal / 6)}.${s.legal % 6}`, runRate: s.legal ? +(s.runs * 6 / s.legal).toFixed(2) : 0, batting: s.batting } };
+  const ball = { innings: s.innings, over, ball: wide ? s.legal % 6 + 1 : (s.legal - 1) % 6 + 1, runs, wide, wicket, batter, bowler, commentary, overTotal, inningsEnd, score: { runs: s.runs, wickets: s.wickets, legal: s.legal, overs: `${Math.floor(s.legal / 6)}.${s.legal % 6}`, runRate: s.legal ? +(s.runs * 6 / s.legal).toFixed(2) : 0, batting: s.batting } };
   return { state: s, ball };
 }
 module.exports = { initialState, deliver, bucket };

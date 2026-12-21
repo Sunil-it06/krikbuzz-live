@@ -1,4 +1,4 @@
-const CACHE = 'krikbuzz-shell-v1';
+const CACHE = 'krikbuzz-shell-v2';
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(['/', '/app.js', '/style.css', '/icon.svg', '/manifest.json']))));
 self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', e => {

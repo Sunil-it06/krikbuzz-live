@@ -16,7 +16,7 @@ Predictions are stored with a unique key of fan, innings and over. The server ac
 
 ## Commentary and questions
 
-The delivery contains a factual commentary line immediately. An optional model call runs after broadcast and may select a phrase from choices derived from that delivery. The server stores and broadcasts the revised line. A provider failure leaves the factual line in place.
+The delivery contains a factual commentary line immediately. An optional model call runs after broadcast and selects a line from factual choices derived from that delivery. The server stores and broadcasts the revised line. A provider failure leaves the factual line in place. At innings end, the server stores three calculated highlights and may ask the model to select three from four factual candidates.
 
 Questions are limited to the current score, wickets, overs, run rate and top scorer. Answers are constructed from stored state. An optional model classifies the question, while the local parser also has to recognize it. Unsupported questions receive a scope message.
 
@@ -26,8 +26,12 @@ Chat is stored in SQLite and broadcast over the same connection. The process tra
 
 ## At 100,000 fans
 
-One process would first face socket write pressure and memory use from slow clients. Replays and the synchronous SQLite writer would also become bottlenecks. A multi-instance deployment would need a shared durable event log and database, a broker for cross-instance fan-out, bounded per-client queues and reconnect capacity planning. This demo does not implement that distributed design.
+One process would first face socket write pressure and memory use from slow clients. Replays and the synchronous SQLite writer would also become bottlenecks. A larger deployment would need a shared durable event log and database, a broker for cross-instance fan-out, bounded per-client queues and reconnect capacity planning.
+
+## Two instances
+
+When `REDIS_URL` is set, each instance publishes events to a Redis channel and subscribes to events from the other instances. Each hub tracks the last sequence sent to each socket. A gap triggers a read from the shared SQLite ball log. A restored subscription also replays missed balls. The Compose example runs one simulator and two hubs against a shared local volume. Chat events published during a Redis outage are available through the chat history endpoint.
 
 ## Boundaries
 
-The current app uses one process and one local SQLite file. There is no account or role implementation, no cross-instance pub/sub and no public deployment. The 50-client test measures local delivery latency and does not establish production capacity.
+The app defaults to one process and one local SQLite file. There is no account or role implementation and no public deployment. The 50-client test measures local delivery latency and does not establish production capacity. Redis protocol behavior is tested against a test server, and the Compose setup still requires a real Docker engine for end-to-end verification.

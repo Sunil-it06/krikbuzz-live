@@ -26,10 +26,11 @@ function render() {
   $('progress-fill').style.width = Math.min(100, s.legal / 120 * 100) + '%';
   $('remaining').textContent = ((120 - s.legal) / 6).toFixed(1).replace('.0','') + ' overs left';
   const next = Math.floor(s.legal/6) + (state.overStarted ? 1 : 0);
-  $('prediction-window').textContent = next < 20 ? 'Choose the runs for over ' + (next+1) + ' before it starts.' : 'Innings ending soon.';
+  const ending = latest.inningsEnd || s.wickets >= 10 || s.legal >= 120;
+  $('prediction-window').textContent = next < 20 && !ending ? 'Choose the runs for over ' + (next+1) + ' before it starts.' : 'Innings ending soon.';
   const key = latest.innings + ':' + next;
   if (predicted !== key) { $('prediction-status').textContent = ''; }
-  for (const button of $('choices').querySelectorAll('button')) button.disabled = predicted === key || next >= 20;
+  for (const button of $('choices').querySelectorAll('button')) button.disabled = predicted === key || next >= 20 || ending;
   const feed = $('feed'); feed.replaceChildren();
   for (const b of balls.slice(0,80)) {
     const row = element('div', undefined, 'delivery');
@@ -60,6 +61,14 @@ function renderChat() {
   }
   box.scrollTop = box.scrollHeight;
 }
+function renderSummary(summary) {
+  if (!summary) return;
+  const box = $('summary'); box.replaceChildren();
+  box.append(element('p', 'Innings ' + summary.innings));
+  const list = element('ul');
+  for (const line of summary.highlights) list.append(element('li', line));
+  box.append(list);
+}
 async function refreshLeaderboard() {
   try {
     const { leaderboard } = await api('leaderboard');
@@ -80,6 +89,7 @@ function connect() {
     if (data.type === 'ball') addBall(data);
     if (data.type === 'chat') { if (!messages.some(m => m.id === data.message.id)) messages.push(data.message); renderChat(); }
     if (data.type === 'commentary') { const b = balls.find(x => x.seq === data.seq); if (b) { b.commentary = data.commentary; render(); } }
+    if (data.type === 'summary') renderSummary(data);
   };
   socket.onclose = () => { $('connection').textContent = 'Reconnecting'; $('connection').classList.remove('online'); retry = setTimeout(connect, 1800); };
   socket.onerror = () => socket.close();
@@ -121,5 +131,6 @@ fetch('/api/matches/demo').then(r => {
   if (!balls.length) $('feed').textContent = 'Match data unavailable. Reconnecting…';
 }).finally(connect);
 api('chat').then(r => { const merged = new Map([...r.messages, ...messages].map(m => [m.id,m])); messages = [...merged.values()].sort((a,b)=>a.id-b.id); renderChat(); }).catch(() => {});
+api('summary').then(r => renderSummary(r.summary)).catch(() => {});
 refreshLeaderboard();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
