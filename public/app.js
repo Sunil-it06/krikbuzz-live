@@ -80,6 +80,16 @@ async function refreshLeaderboard() {
     });
   } catch { $('leaderboard').textContent = 'Leaderboard unavailable.'; }
 }
+async function refreshAiStatus() {
+  try {
+    const response = await fetch('/api/ai/status');
+    if (!response.ok) throw Error();
+    const ai = await response.json();
+    $('ai-status').textContent = !ai.configured ? 'Local answers'
+      : ai.lastError ? 'AI unavailable · local answers available'
+      : ai.lastSuccess ? 'AI connected' : 'AI configured · connecting';
+  } catch { $('ai-status').textContent = 'AI status unavailable'; }
+}
 function connect() {
   clearTimeout(retry);
   socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws?matchId=demo&since=' + seq);
@@ -133,4 +143,6 @@ fetch('/api/matches/demo').then(r => {
 api('chat').then(r => { const merged = new Map([...r.messages, ...messages].map(m => [m.id,m])); messages = [...merged.values()].sort((a,b)=>a.id-b.id); renderChat(); }).catch(() => {});
 api('summary').then(r => renderSummary(r.summary)).catch(() => {});
 refreshLeaderboard();
+refreshAiStatus();
+setInterval(refreshAiStatus, 15000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

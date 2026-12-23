@@ -21,6 +21,8 @@ db.prepare('INSERT OR IGNORE INTO state VALUES (1, ?)').run(JSON.stringify(initi
 const clients = new Map();
 const instance = randomUUID();
 let bus;
+const aiStatus = { lastSuccess: null, lastError: null };
+const commentaryCache = new Map();
 function frame(value, opcode = 1) {
   const body = Buffer.from(JSON.stringify(value));
   const header = Buffer.alloc(body.length < 126 ? 2 : body.length < 65536 ? 4 : 10);
@@ -103,18 +105,32 @@ async function enrichSummary(ball) {
   db.prepare('UPDATE summaries SET highlights=? WHERE innings=?').run(JSON.stringify(highlights), ball.innings);
   broadcast({ type: 'summary', innings: ball.innings, highlights });
 }
-// Optional OpenAI-compatible provider. Only delivery facts are sent.
+function modelConfigured() {
+  return Boolean(process.env.LLM_URL && process.env.LLM_KEY && process.env.LLM_MODEL &&
+    !process.env.LLM_KEY.startsWith('PASTE_') && !process.env.LLM_MODEL.startsWith('PASTE_'));
+}
+// Optional OpenAI-compatible provider.
 async function model(messages) {
-  if (!process.env.LLM_URL || !process.env.LLM_KEY || !process.env.LLM_MODEL) return null;
-  const response = await fetch(process.env.LLM_URL, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.LLM_KEY },
-    body: JSON.stringify({ model: process.env.LLM_MODEL, messages, max_tokens: 70, temperature: 0 }),
-    signal: AbortSignal.timeout(8000)
-  });
-  if (!response.ok) return null;
-  return (await response.json()).choices?.[0]?.message?.content?.trim() || null;
+  if (!modelConfigured()) return null;
+  try {
+    const response = await fetch(process.env.LLM_URL, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.LLM_KEY },
+      body: JSON.stringify({ model: process.env.LLM_MODEL, messages, max_tokens: 256, temperature: 0 }),
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok) { aiStatus.lastError = 'Provider HTTP ' + response.status; return null; }
+    const content = (await response.json()).choices?.[0]?.message?.content?.trim() || null;
+    if (!content) { aiStatus.lastError = 'Empty provider response'; return null; }
+    aiStatus.lastSuccess = new Date().toISOString();
+    aiStatus.lastError = null;
+    return content;
+  } catch {
+    aiStatus.lastError = 'Provider request failed';
+    return null;
+  }
 }
 async function enrichCommentary(seq, ball) {
+  if (!modelConfigured()) return;
   const lines = ball.wicket
     ? [ball.commentary, `${ball.bowler} removes ${ball.batter}.`]
     : ball.wide
@@ -122,10 +138,19 @@ async function enrichCommentary(seq, ball) {
       : ball.runs === 0
         ? [ball.commentary, `${ball.batter} cannot score off ${ball.bowler}.`]
         : [ball.commentary, `${ball.batter} takes ${ball.runs} run${ball.runs === 1 ? '' : 's'} off ${ball.bowler}.`];
-  const choice = await model([
-    { role: 'system', content: 'Choose the best factual one-line cricket commentary from the provided candidates. Reply with its zero-based index only.' },
-    { role: 'user', content: JSON.stringify({ delivery: { runs: ball.runs, wicket: ball.wicket, wide: ball.wide, batter: ball.batter, bowler: ball.bowler }, candidates: lines }) }
-  ]);
+  // Reuse the model's choice for identical delivery facts to limit repeat requests.
+  const key = JSON.stringify([ball.batter, ball.bowler, ball.runs, ball.wicket, ball.wide]);
+  let pending = commentaryCache.get(key);
+  if (!pending) {
+    pending = model([
+      { role: 'system', content: 'Choose the best factual one-line cricket commentary from the provided candidates. Reply with its zero-based index only.' },
+      { role: 'user', content: JSON.stringify({ delivery: { runs: ball.runs, wicket: ball.wicket, wide: ball.wide, batter: ball.batter, bowler: ball.bowler }, candidates: lines }) }
+    ]);
+    commentaryCache.set(key, pending);
+    if (commentaryCache.size > 512) commentaryCache.delete(commentaryCache.keys().next().value);
+  }
+  const choice = await pending;
+  if (!['0', '1'].includes(choice)) commentaryCache.delete(key);
   if (!['0', '1'].includes(choice)) return;
   const commentary = lines[Number(choice)];
   db.prepare('UPDATE balls SET data=json_set(data, \'$.commentary\', ?) WHERE seq=?').run(commentary, seq);
@@ -198,7 +223,7 @@ async function askMatch(question) {
   const fallback = answer(question);
   // These answers already use exact stored player and delivery figures.
   if (/at the crease\.|in this innings\.|could not identify that batter|have been recorded in this innings/.test(fallback)) return fallback;
-  if (!process.env.LLM_URL || !process.env.LLM_KEY || !process.env.LLM_MODEL) return fallback;
+  if (!modelConfigured()) return fallback;
   const intent = await model([
     { role: 'system', content: 'Classify a question about the current simulated innings. Reply with one label only: TOP for leading batter, RATE for current run rate, SCORE for current team score, wickets or overs, BATTING for current batters, LAST for the last delivery, FOURS for most fours, SIXES for most sixes, BOUNDARIES for most boundaries, or UNSUPPORTED for anything else including other matches, history and predictions.' },
     { role: 'user', content: String(question).slice(0,300) }
@@ -237,6 +262,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
     if (req.method === 'GET' && p === '/api/health') return json(res, 200, { status: 'ok' });
+    if (req.method === 'GET' && p === '/api/ai/status') return json(res, 200, { configured: modelConfigured(), ...aiStatus });
     if (req.method === 'GET' && p === '/api/matches') return json(res, 200, [{ id: 'demo', name: 'India vs New Zealand', format: 'T20', venue: 'Wankhede Stadium, Mumbai', status: 'live', state: current() }]);
     if (req.method === 'GET' && p === '/api/matches/demo') {
       const recent = db.prepare('SELECT seq, data FROM balls ORDER BY seq DESC LIMIT 80').all().reverse().map(r => ({ ...JSON.parse(r.data), type: 'ball', seq: r.seq }));
