@@ -3,8 +3,11 @@ services:
     image: redis:7-alpine
   centre-a:
     build: .
+    env_file:
+      - path: .env
+        required: false
     ports:
-      - "3000:3000"
+      - "${CENTRE_A_PORT:-3000}:3000"
     environment:
       REDIS_URL: redis://redis:6379
       DB_PATH: /data/live.sqlite
@@ -15,8 +18,11 @@ services:
       - redis
   centre-b:
     build: .
+    env_file:
+      - path: .env
+        required: false
     ports:
-      - "3001:3000"
+      - "${CENTRE_B_PORT:-3001}:3000"
     environment:
       REDIS_URL: redis://redis:6379
       DB_PATH: /data/live.sqlite

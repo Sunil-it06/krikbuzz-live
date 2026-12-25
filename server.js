@@ -9,14 +9,23 @@ const { createBus } = require('./redis-bus');
 
 fs.mkdirSync(path.join(__dirname, 'data'), { recursive: true });
 const db = new DatabaseSync(process.env.DB_PATH || path.join(__dirname, 'data', 'live.sqlite'));
-db.exec(`
+db.exec('PRAGMA busy_timeout=10000');
+const schema = `
   PRAGMA journal_mode=WAL;
   CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS balls (seq INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS predictions (fan TEXT, innings INTEGER, over_no INTEGER, bucket TEXT, points INTEGER, PRIMARY KEY(fan, innings, over_no));
   CREATE TABLE IF NOT EXISTS chat (id INTEGER PRIMARY KEY AUTOINCREMENT, fan TEXT, text TEXT, created TEXT);
   CREATE TABLE IF NOT EXISTS summaries (innings INTEGER PRIMARY KEY, highlights TEXT NOT NULL);
-`);
+`;
+// Both Compose hubs may initialize the shared database at the same time.
+for (let attempt = 0; ; attempt++) {
+  try { db.exec(schema); break; }
+  catch (error) {
+    if (error.errcode !== 5 || attempt >= 10) throw error;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+  }
+}
 db.prepare('INSERT OR IGNORE INTO state VALUES (1, ?)').run(JSON.stringify(initialState()));
 const clients = new Map();
 const instance = randomUUID();

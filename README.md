@@ -42,9 +42,15 @@ With Docker Compose available, run
 docker compose up --build
 ```
 
-Open http://localhost:3000 and http://localhost:3001. Both instances share a SQLite volume and exchange events through Redis. Only the first instance runs the simulator. This layout is intended for two containers on the same host. To run without containers, set `REDIS_URL` to the local Redis service and set `SIMULATOR=0` on the second process. Both processes need the same `DB_PATH`.
+Open http://localhost:3000 and http://localhost:3001. Both instances share a SQLite volume and exchange events through Redis. Only the first instance runs the simulator. The optional local `.env` is loaded by both containers. This layout is intended for two containers on the same host. To run without containers, set `REDIS_URL` to the local Redis service and set `SIMULATOR=0` on the second process. Both processes need the same `DB_PATH`.
 
-The Redis protocol integration is tested with a local test server. A real Redis/Compose run requires a working Docker engine or Redis installation.
+With the services running, verify cross-instance delivery and ordered replay with
+
+```sh
+node scripts/verify-compose.js
+```
+
+Set `CENTRE_A_PORT` and `CENTRE_B_PORT` if using different ports.
 
 ## Deployment
 
