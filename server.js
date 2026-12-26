@@ -8,8 +8,9 @@ const { inningsHighlights } = require('./summaries');
 const { createBus } = require('./redis-bus');
 const { createAuth } = require('./auth');
 
-fs.mkdirSync(path.join(__dirname, 'data'), { recursive: true });
-const db = new DatabaseSync(process.env.DB_PATH || path.join(__dirname, 'data', 'live.sqlite'));
+const databasePath = process.env.DB_PATH || path.join(__dirname, 'data', 'live.sqlite');
+fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+const db = new DatabaseSync(databasePath);
 db.exec('PRAGMA busy_timeout=10000');
 const schema = `
   PRAGMA journal_mode=WAL;
