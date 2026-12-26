@@ -6,16 +6,24 @@ const { server, db, advance, current } = require('../server');
 test('live API, replay, fan-out, predictions and chat', async t => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = 'http://127.0.0.1:' + server.address().port;
+  let cookie = '';
   const post = (route, data) => fetch(base + '/api/matches/demo/' + route, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(data)
   });
+  const signup = async username => (await fetch(base + '/api/auth/signup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password: 'test-password' })
+  })).headers.get('set-cookie').split(';')[0];
   t.after(() => { server.close(); db.close(); });
   assert.deepEqual(await (await fetch(base + '/api/health')).json(), { status: 'ok' });
-  const prediction = { fan: 'Test Fan', innings: 1, over: 0, bucket: '0-5' };
+  cookie = await signup('TestFan');
+  const prediction = { innings: 1, over: 0, bucket: '0-5' };
   assert.equal((await post('predictions', prediction)).status, 201);
   assert.equal((await post('predictions', prediction)).status, 409);
   advance();
-  assert.equal((await post('predictions', { ...prediction, fan: 'Late' })).status, 409);
+  const first = cookie;
+  cookie = await signup('LateFan');
+  assert.equal((await post('predictions', prediction)).status, 409);
+  cookie = first;
   const clients = Array.from({ length: 50 }, () => new WebSocket(base.replace('http','ws') + '/ws?matchId=demo&since=1'));
   await Promise.all(clients.map(ws => new Promise((resolve,reject) => { ws.onopen = resolve; ws.onerror = reject; })));
   const received = clients.map(ws => new Promise(resolve => { ws.onmessage = e => resolve(JSON.parse(e.data)); }));
@@ -45,8 +53,8 @@ test('live API, replay, fan-out, predictions and chat', async t => {
   assert.match(sixes.answer, /lead|No sixes/);
   const unsupported = await (await post('ask', { question: 'Who is the top scorer in the IPL?' })).json();
   assert.match(unsupported.answer, /I can answer/);
-  assert.equal((await post('chat', { fan: 'Test Fan', text: 'Great shot' })).status, 201);
-  assert.equal((await post('chat', { fan: 'Test Fan', text: 'idiot' })).status, 422);
+  assert.equal((await post('chat', { text: 'Great shot' })).status, 201);
+  assert.equal((await post('chat', { text: 'idiot' })).status, 422);
   while (current().innings === 1) advance();
   const summary = (await (await fetch(base + '/api/matches/demo/summary')).json()).summary;
   assert.equal(summary.innings, 1);

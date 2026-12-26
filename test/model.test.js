@@ -28,8 +28,12 @@ test('model adapter handles commentary, questions, moderation and highlights', a
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.close(); provider.close(); db.close(); });
   const base = 'http://127.0.0.1:' + server.address().port + '/api/matches/demo/';
+  const signup = await fetch(base.replace('matches/demo/', 'auth/signup'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'Test', password: 'test-password' })
+  });
+  const cookie = signup.headers.get('set-cookie').split(';')[0];
   const post = (route, data) => fetch(base + route, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+    method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(data)
   });
   async function waitFor(check) {
     const deadline = Date.now() + 4000;
@@ -44,8 +48,8 @@ test('model adapter handles commentary, questions, moderation and highlights', a
   assert.ok(typeof answer.answer === 'string');
   const paraphrase = await (await post('ask', { question: 'Which batter has the most runs so far?' })).json();
   assert.match(paraphrase.answer, /leads the innings|share the lead|no batting data/);
-  assert.equal((await post('chat', { fan: 'Test', text: 'blocked test' })).status, 422);
-  assert.equal((await post('chat', { fan: 'Test', text: 'Nice shot' })).status, 201);
+  assert.equal((await post('chat', { text: 'blocked test' })).status, 422);
+  assert.equal((await post('chat', { text: 'Nice shot' })).status, 201);
   const state = { ...current(), legal: 119, wickets: 0 };
   db.prepare('UPDATE state SET value=? WHERE id=1').run(JSON.stringify(state));
   while (current().innings === 1 && current().legal < 120) advance();

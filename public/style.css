@@ -15,3 +15,4 @@ h1{font-size:clamp(29px,5vw,49px);letter-spacing:-2px;line-height:1.08;margin:20
 @media(max-width:760px){.layout{grid-template-columns:1fr}.header-label{display:none}.topbar{height:58px;padding:0 16px}main{padding:20px 14px}.hero{padding:20px 18px 16px;border-radius:15px}.panel{padding:16px}.score-area{margin-top:20px}.score-detail{font-size:14px}.hero-top{font-size:9px;letter-spacing:.8px}.feed{max-height:360px}.primary,aside{gap:12px}.layout{gap:12px;margin-top:12px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 #summary ul{padding-left:20px;line-height:1.7}#summary li::marker{color:var(--accent)}
+[hidden]{display:none!important}#auth-form input{margin-bottom:10px}.actions{display:flex;gap:8px;flex-wrap:wrap}.actions button{border:1px solid var(--accent);border-radius:9px;background:var(--accent);color:#172116;font-weight:750;padding:10px 15px}.actions button.secondary{background:transparent;color:var(--accent)}input:disabled{opacity:.55}

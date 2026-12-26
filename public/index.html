@@ -44,6 +44,26 @@
         </section>
       </div>
       <aside>
+        <section class="panel" aria-labelledby="account-title">
+          <h2 id="account-title">Your account</h2>
+          <form id="auth-form">
+            <p class="muted">Log in to predict overs and join the chat.</p>
+            <label for="username">Username</label><input id="username" required minlength="3" maxlength="20" pattern="[A-Za-z0-9_]+" autocomplete="username">
+            <label for="password">Password</label><input id="password" type="password" required minlength="8" maxlength="128" autocomplete="current-password">
+            <div class="actions"><button value="login">Log in</button><button value="signup" class="secondary">Create account</button></div>
+          </form>
+          <div id="signed-in" hidden>
+            <p class="muted">Signed in as <strong id="account-name"></strong></p>
+            <div class="actions"><button type="button" id="logout" class="secondary">Log out</button></div>
+          </div>
+          <p id="auth-status" class="status" role="status"></p>
+        </section>
+        <section class="panel" id="admin-panel" aria-labelledby="admin-title" hidden>
+          <h2 id="admin-title">Simulate play</h2>
+          <p class="muted">Add deliveries now, on top of the automatic feed.</p>
+          <div class="actions"><button type="button" data-balls="1">Bowl 1 ball</button><button type="button" data-balls="6" class="secondary">Bowl 6 balls</button></div>
+          <p id="admin-status" class="status" role="status"></p>
+        </section>
         <section class="panel predict" aria-labelledby="predict-title">
           <div class="small-label">FAN GAME</div><h2 id="predict-title">Predict the over</h2>
           <p class="muted" id="prediction-window">Loading prediction window…</p>

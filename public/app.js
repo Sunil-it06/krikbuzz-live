@@ -1,13 +1,45 @@
 const $ = id => document.getElementById(id);
-const fan = localStorage.getItem('krikbuzz-fan') || ('Fan ' + Math.random().toString(36).slice(2,8).toUpperCase());
-localStorage.setItem('krikbuzz-fan', fan);
-let seq = 0, state = null, balls = [], messages = [], socket, retry, predicted = '';
+let seq = 0, state = null, balls = [], messages = [], socket, retry, predicted = '', user = null;
 const api = async (path, data) => {
   const r = await fetch('/api/matches/demo/' + path, data === undefined ? {} : { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) });
   const result = await r.json();
-  if (!r.ok) throw Error(result.error || 'Request failed');
+  if (!r.ok) {
+    // The session ended on the server, so show the login form again.
+    if (r.status === 401) setUser(null);
+    throw Error(result.error || 'Request failed');
+  }
   return result;
 };
+async function authRequest(action, data) {
+  const r = await fetch('/api/auth/' + action, data === undefined ? {} : { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) });
+  const result = await r.json();
+  if (!r.ok) throw Error(result.error || 'Request failed');
+  return result.user;
+}
+function setUser(next) {
+  if (user?.username !== next?.username) { predicted = ''; $('prediction-status').textContent = ''; $('chat-status').textContent = ''; }
+  user = next;
+  $('auth-form').hidden = Boolean(user);
+  $('signed-in').hidden = !user;
+  $('account-name').textContent = user ? user.username + (user.role === 'admin' ? ' (admin)' : '') : '';
+  $('admin-panel').hidden = user?.role !== 'admin';
+  $('message').disabled = $('chat-form').querySelector('button').disabled = !user;
+  $('message').placeholder = user ? 'Share your thoughts' : 'Log in to chat';
+  updatePrediction();
+}
+function updatePrediction() {
+  const latest = balls[0];
+  let text = 'Loading prediction window…', open = false;
+  if (latest && state) {
+    const next = Math.floor(state.legal/6) + (state.overStarted ? 1 : 0);
+    const ending = latest.inningsEnd || latest.score.wickets >= 10 || state.legal >= 120;
+    open = next < 20 && !ending && predicted !== state.innings + ':' + next;
+    text = next < 20 && !ending ? 'Choose the runs for over ' + (next+1) + ' before it starts.' : 'Innings ending soon.';
+    if (predicted !== state.innings + ':' + next) $('prediction-status').textContent = '';
+  }
+  $('prediction-window').textContent = user ? text : 'Log in to predict the next over.';
+  for (const button of $('choices').querySelectorAll('button')) button.disabled = !user || !open;
+}
 function element(tag, text, cls) {
   const el = document.createElement(tag);
   if (text !== undefined) el.textContent = text;
@@ -25,12 +57,7 @@ function render() {
   $('rate').textContent = 'RR ' + Number(s.runRate).toFixed(2);
   $('progress-fill').style.width = Math.min(100, s.legal / 120 * 100) + '%';
   $('remaining').textContent = ((120 - s.legal) / 6).toFixed(1).replace('.0','') + ' overs left';
-  const next = Math.floor(s.legal/6) + (state.overStarted ? 1 : 0);
-  const ending = latest.inningsEnd || s.wickets >= 10 || s.legal >= 120;
-  $('prediction-window').textContent = next < 20 && !ending ? 'Choose the runs for over ' + (next+1) + ' before it starts.' : 'Innings ending soon.';
-  const key = latest.innings + ':' + next;
-  if (predicted !== key) { $('prediction-status').textContent = ''; }
-  for (const button of $('choices').querySelectorAll('button')) button.disabled = predicted === key || next >= 20 || ending;
+  updatePrediction();
   const feed = $('feed'); feed.replaceChildren();
   for (const b of balls.slice(0,80)) {
     const row = element('div', undefined, 'delivery');
@@ -108,10 +135,10 @@ for (const button of $('choices').querySelectorAll('button')) button.addEventLis
   if (!state) return;
   const over = Math.floor(state.legal/6) + (state.overStarted ? 1 : 0);
   try {
-    await api('predictions', { fan, innings: state.innings, over, bucket: button.dataset.bucket });
+    await api('predictions', { innings: state.innings, over, bucket: button.dataset.bucket });
     predicted = state.innings + ':' + over;
     $('prediction-status').textContent = 'Prediction saved.';
-    for (const b of $('choices').querySelectorAll('button')) b.disabled = true;
+    updatePrediction();
   } catch (e) { $('prediction-status').textContent = e.message; }
 });
 $('ask-form').addEventListener('submit', async e => {
@@ -121,9 +148,35 @@ $('ask-form').addEventListener('submit', async e => {
 });
 $('chat-form').addEventListener('submit', async e => {
   e.preventDefault(); $('chat-status').textContent = '';
-  try { const m = await api('chat', { fan, text: $('message').value }); if (!messages.some(x => x.id === m.id)) messages.push(m); renderChat(); $('message').value = ''; }
+  try { const m = await api('chat', { text: $('message').value }); if (!messages.some(x => x.id === m.id)) messages.push(m); renderChat(); $('message').value = ''; }
   catch (err) { $('chat-status').textContent = err.message; }
 });
+$('auth-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const action = e.submitter?.value === 'signup' ? 'signup' : 'login';
+  const buttons = $('auth-form').querySelectorAll('button');
+  for (const b of buttons) b.disabled = true;
+  $('auth-status').textContent = '';
+  try {
+    setUser(await authRequest(action, { username: $('username').value, password: $('password').value }));
+    $('auth-form').reset();
+  } catch (err) { $('auth-status').textContent = err.message; }
+  for (const b of buttons) b.disabled = false;
+});
+$('logout').addEventListener('click', async () => {
+  $('auth-status').textContent = '';
+  try { await authRequest('logout', {}); setUser(null); }
+  catch { $('auth-status').textContent = 'Could not log out. Check your connection.'; }
+});
+for (const button of $('admin-panel').querySelectorAll('button')) button.addEventListener('click', async () => {
+  const count = Number(button.dataset.balls);
+  button.disabled = true; $('admin-status').textContent = '';
+  try { await api('simulate', { balls: count }); $('admin-status').textContent = 'Added ' + count + (count === 1 ? ' delivery.' : ' deliveries.'); }
+  catch (err) { $('admin-status').textContent = err.message; }
+  button.disabled = false;
+});
+setUser(null);
+authRequest('me').then(setUser).catch(() => {});
 try {
   const cached = JSON.parse(localStorage.getItem('krikbuzz-score') || '[]');
   if (cached.length) { balls = cached; seq = cached[0].seq; render(); }

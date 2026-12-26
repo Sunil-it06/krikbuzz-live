@@ -12,7 +12,13 @@ The browser retains the highest sequence it has processed. It connects with that
 
 Wides add an extra without advancing the legal-ball count. The simulator stores batting figures and a score snapshot with every delivery. The over index is derived from legal balls. A separate started flag handles a wide as the first delivery of an over.
 
-Predictions are stored with a unique key of fan, innings and over. The server accepts the next available over before it starts. At the sixth legal ball, it scores that over's predictions and updates the leaderboard. Browser-local fan names are provisional and do not provide account identity.
+Predictions are stored with a unique key of fan (the account username), innings and over. The server accepts the next available over before it starts. At the sixth legal ball, it scores that over's predictions and updates the leaderboard. The name is taken from the session, never from the request body.
+
+## Accounts and roles
+
+Users and sessions live in the shared SQLite file, so a session works on both instances. The database holds a scrypt hash for each password and a SHA-256 hash of each session token. The role is read from the database on every protected request. POST requests must be JSON and, when an Origin header is present, come from the same host.
+
+Admin simulation runs the same delivery step as the timer. That step reads the state inside its write transaction, so two instances cannot both extend the same previous state.
 
 ## Commentary and questions
 
@@ -22,7 +28,7 @@ Questions cover the current score, wickets, overs, run rate, top scorer, current
 
 ## Chat
 
-Chat is stored in SQLite and broadcast over the same connection. The process tracks a five-message, ten-second window per browser-local fan name. A configured model can classify abusive messages. A basic word filter also operates without a model.
+Chat is stored in SQLite and broadcast over the same connection. The process tracks a five-message, ten-second window per username. A configured model can classify abusive messages. A basic word filter also operates without a model.
 
 ## At 100,000 fans
 
@@ -34,4 +40,4 @@ When `REDIS_URL` is set, each instance publishes events to a Redis channel and s
 
 ## Boundaries
 
-The app defaults to one process and one local SQLite file. There is no account or role implementation and no public deployment. The 50-client test measures local delivery latency and does not establish production capacity. Redis protocol behavior is tested against a test server, and the Compose setup still requires a real Docker engine for end-to-end verification.
+The app defaults to one process and one local SQLite file. There is no password reset and no public deployment. The 50-client test measures local delivery latency and does not establish production capacity. Redis protocol behavior is tested against a test server, and the Compose setup still requires a real Docker engine for end-to-end verification.

@@ -6,6 +6,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { initialState, deliver, bucket } = require('./cricket');
 const { inningsHighlights } = require('./summaries');
 const { createBus } = require('./redis-bus');
+const { createAuth } = require('./auth');
 
 fs.mkdirSync(path.join(__dirname, 'data'), { recursive: true });
 const db = new DatabaseSync(process.env.DB_PATH || path.join(__dirname, 'data', 'live.sqlite'));
@@ -17,6 +18,8 @@ const schema = `
   CREATE TABLE IF NOT EXISTS predictions (fan TEXT, innings INTEGER, over_no INTEGER, bucket TEXT, points INTEGER, PRIMARY KEY(fan, innings, over_no));
   CREATE TABLE IF NOT EXISTS chat (id INTEGER PRIMARY KEY AUTOINCREMENT, fan TEXT, text TEXT, created TEXT);
   CREATE TABLE IF NOT EXISTS summaries (innings INTEGER PRIMARY KEY, highlights TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE, salt TEXT NOT NULL, hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('fan', 'admin')), created TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires INTEGER NOT NULL);
 `;
 // Both Compose hubs may initialize the shared database at the same time.
 for (let attempt = 0; ; attempt++) {
@@ -27,6 +30,7 @@ for (let attempt = 0; ; attempt++) {
   }
 }
 db.prepare('INSERT OR IGNORE INTO state VALUES (1, ?)').run(JSON.stringify(initialState()));
+const auth = createAuth(db);
 const clients = new Map();
 const instance = randomUUID();
 let bus;
@@ -75,10 +79,11 @@ function ballsSince(seq) {
 }
 function current() { return JSON.parse(db.prepare('SELECT value FROM state WHERE id=1').get().value); }
 function advance() {
-  const { state, ball } = deliver(current());
+  // Read the state inside the write lock: an admin on another instance may be simulating too.
   db.exec('BEGIN IMMEDIATE');
-  let seq, highlights;
+  let state, ball, seq, highlights;
   try {
+    ({ state, ball } = deliver(current()));
     seq = Number(db.prepare('INSERT INTO balls(data) VALUES (?)').run(JSON.stringify(ball)).lastInsertRowid);
     db.prepare('UPDATE state SET value=? WHERE id=1').run(JSON.stringify(state));
     if (ball.overTotal !== null) {
@@ -100,6 +105,7 @@ function advance() {
     enrichSummary(ball).catch(() => {});
   }
   enrichCommentary(seq, ball).catch(() => {});
+  return { ...ball, type: 'ball', seq };
 }
 async function enrichSummary(ball) {
   const options = inningsHighlights(db, ball);
@@ -277,6 +283,20 @@ const server = http.createServer(async (req, res) => {
       const recent = db.prepare('SELECT seq, data FROM balls ORDER BY seq DESC LIMIT 80').all().reverse().map(r => ({ ...JSON.parse(r.data), type: 'ball', seq: r.seq }));
       return json(res, 200, { id: 'demo', state: current(), balls: recent });
     }
+    // A JSON content type and a matching Origin stop other sites from posting with a fan's cookie.
+    if (req.method === 'POST') {
+      if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'Send application/json' });
+      const origin = req.headers.origin;
+      if (origin && URL.parse(origin)?.host !== req.headers.host) return json(res, 403, { error: 'Cross-origin request refused' });
+    }
+    if (req.method === 'GET' && p === '/api/auth/me') return json(res, 200, { user: auth.userFor(req) });
+    const account = req.method === 'POST' && p.match(/^\/api\/auth\/(signup|login|logout)$/);
+    if (account) {
+      const result = account[1] === 'logout' ? auth.logout(req) : await auth[account[1]](req, await body(req) || {});
+      if (result.error) return json(res, result.status, { error: result.error });
+      res.setHeader('Set-Cookie', result.cookie);
+      return json(res, account[1] === 'signup' ? 201 : 200, { user: result.user || null });
+    }
     const match = p.match(/^\/api\/matches\/([^/]+)\/(balls|predictions|leaderboard|chat|ask|simulate|summary)$/);
     if (match) {
       if (match[1] !== 'demo') return json(res, 404, { error: 'Match not found' });
@@ -290,16 +310,20 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'GET' && action === 'chat') return json(res, 200, { messages: db.prepare('SELECT * FROM chat ORDER BY id DESC LIMIT 50').all().reverse() });
       if (req.method === 'POST' && action === 'ask') { const b = await body(req); return json(res, 200, { answer: await askMatch(b.question || '') }); }
       if (req.method === 'POST' && action === 'predictions') {
+        const user = auth.userFor(req);
+        if (!user) return json(res, 401, { error: 'Log in to predict' });
         const b = await body(req), s = current();
-        if (!b.fan || !Number.isInteger(b.innings) || !Number.isInteger(b.over) || !['0-5','6-10','11+'].includes(b.bucket)) return json(res, 400, { error: 'Invalid prediction' });
+        if (!Number.isInteger(b.innings) || !Number.isInteger(b.over) || !['0-5','6-10','11+'].includes(b.bucket)) return json(res, 400, { error: 'Invalid prediction' });
         const next = Math.floor(s.legal / 6) + (s.overStarted ? 1 : 0);
         if (b.innings !== s.innings || b.over !== next || next >= 20 || s.wickets >= 10) return json(res, 409, { error: 'Prediction window closed' });
-        try { db.prepare('INSERT INTO predictions VALUES (?, ?, ?, ?, NULL)').run(String(b.fan).slice(0,60), b.innings, b.over, b.bucket); }
+        try { db.prepare('INSERT INTO predictions VALUES (?, ?, ?, ?, NULL)').run(user.username, b.innings, b.over, b.bucket); }
         catch { return json(res, 409, { error: 'Already predicted' }); }
         return json(res, 201, { ok: true });
       }
       if (req.method === 'POST' && action === 'chat') {
-        const b = await body(req), fan = String(b.fan || 'Fan').slice(0,40), text = String(b.text || '').trim();
+        const user = auth.userFor(req);
+        if (!user) return json(res, 401, { error: 'Log in to chat' });
+        const b = await body(req), fan = user.username, text = String(b.text || '').trim();
         if (!text || text.length > 300) return json(res, 422, { error: 'Enter 1–300 characters' });
         const now = Date.now();
         const recent = (chatTimes.get(fan) || []).filter(t => now - t < 10000);
@@ -313,7 +337,16 @@ const server = http.createServer(async (req, res) => {
         broadcast({ type: 'chat', message });
         return json(res, 201, message);
       }
-      if (action === 'simulate') return json(res, 403, { error: 'Simulation runs automatically' });
+      if (req.method === 'POST' && action === 'simulate') {
+        const user = auth.userFor(req);
+        if (!user) return json(res, 401, { error: 'Log in as an admin to simulate' });
+        if (user.role !== 'admin') return json(res, 403, { error: 'Admin role required' });
+        const { balls = 1 } = await body(req);
+        if (!Number.isInteger(balls) || balls < 1 || balls > 36) return json(res, 422, { error: 'balls must be a whole number from 1 to 36' });
+        const delivered = [];
+        for (let i = 0; i < balls; i++) delivered.push(advance());
+        return json(res, 200, { balls: delivered, state: current() });
+      }
     }
     const files = { '/': ['index.html','text/html'], '/app.js': ['app.js','text/javascript'], '/style.css': ['style.css','text/css'], '/sw.js': ['sw.js','text/javascript'], '/manifest.json': ['manifest.json','application/manifest+json'], '/icon.svg': ['icon.svg','image/svg+xml'] };
     if (req.method === 'GET' && files[p]) {
@@ -336,11 +369,15 @@ server.on('upgrade', (req, socket) => {
   socket.on('close', () => clients.delete(socket));
   socket.on('error', () => clients.delete(socket));
 });
-if (require.main === module && process.env.SIMULATOR !== '0') {
-  if (!db.prepare('SELECT seq FROM balls LIMIT 1').get()) {
-    for (let i = 0; i < 24; i++) advance();
+async function start() {
+  await auth.ensureAdmin(process.env.ADMIN_USERNAME, process.env.ADMIN_PASSWORD);
+  if (process.env.SIMULATOR !== '0') {
+    if (!db.prepare('SELECT seq FROM balls LIMIT 1').get()) {
+      for (let i = 0; i < 24; i++) advance();
+    }
+    setInterval(() => { try { advance(); } catch (error) { console.error(error.message); } }, 2500);
   }
-  setInterval(() => { try { advance(); } catch (error) { console.error(error.message); } }, 2500);
+  server.listen(process.env.PORT || 3000, '0.0.0.0', () => console.log('Krikbuzz Live listening on ' + (process.env.PORT || 3000)));
 }
-if (require.main === module) server.listen(process.env.PORT || 3000, '0.0.0.0', () => console.log('Krikbuzz Live listening on ' + (process.env.PORT || 3000)));
-module.exports = { server, db, advance, ballsSince, current, answer };
+if (require.main === module) start().catch(error => { console.error(error.message); process.exit(1); });
+module.exports = { server, db, auth, advance, ballsSince, current, answer };

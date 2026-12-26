@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: node
+    plan: starter
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    disk:
+      name: krikbuzz-live-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: 22.17.1
+      - key: DB_PATH
+        value: /var/data/live.sqlite
+      - key: SIMULATOR
+        value: "1"
